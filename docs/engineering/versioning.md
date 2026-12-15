@@ -13,7 +13,7 @@
 
 - PRD 版本跟随产品/契约评审迭代；软件版本跟随可运行交付。二者不必同步：当前 PRD 为 v0.4，软件为 0.1.0，对应「PRD v0.4 契约 + 已接受的 Web-first 裁剪（D09=A 等）」。
 - 0.x 阶段不承诺兼容性；`0.1.0` 是内部演示版（确定性演示执行器），不是可试点 P0。1.0.0 仅在可试点验收后讨论。
-- CHANGELOG 中的「0.4.0 文档里程碑」记录 PRD v0.4 与评审文档，**不是软件发布**；软件发布以 `0.1.0`、`web-v0.1.0` 为准。v0.4 未随 D09=A 改写，裁剪决策记录在 `docs/product/reviews/v0.4-superpowers-reevaluation.md` 与 CHANGELOG，待 v0.5 统一收口。
+- CHANGELOG 中的「0.4.0 文档里程碑」指 PRD v0.4 与评审文档。软件发布以 `0.1.0`、`web-v0.1.0` 为准。D09=A 的实施范围见 [Web-first 技术路线](2026-12-15-web-first-technical-route.md) 第 1 节，待 PRD v0.5 对齐。
 
 ## 2. 分支模型
 

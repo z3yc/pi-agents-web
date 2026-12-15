@@ -8,6 +8,11 @@
 
 ## [Unreleased]
 
+### Docs
+
+- 增加[智能体平台学习路线图](docs/ROADMAP.md)，明确项目复核助手的学习目标与验收场景。
+- 清理旧版 PRD、评审底稿和旧版 Pi 导读。历史资料仍可在 [prd-v0.4](https://github.com/z3yc/pi-agents-web/tree/prd-v0.4) 查阅。
+
 - 暂无已合并的未发布软件变更。下一阶段（G1/G2、Pi/沙箱/模型网关、取消/重试等）见 [Web-first 技术路线 ADR](docs/engineering/2026-12-15-web-first-technical-route.md) §10，均为计划，未包含在 `0.1.0`。
 
 ## [0.1.0] - 2026-12-15
