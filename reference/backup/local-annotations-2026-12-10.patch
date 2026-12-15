@@ -1,0 +1,879 @@
+diff --git a/README.md b/README.md
+index 54775a545..3770d5e3c 100644
+--- a/README.md
++++ b/README.md
+@@ -14,6 +14,8 @@
+ 
+ Pi is a minimal, extensible agent harness that you can make your own.
+ 
++中文源码学习：[Pi 架构与源码导读](ARCHITECTURE.zh-CN.md)。
++
+ Adapt Pi to your workflows, not the other way around. Customize Pi with [extensions](packages/coding-agent/docs/extensions.md), [skills](packages/coding-agent/docs/skills.md), [prompt templates](packages/coding-agent/docs/prompt-templates.md), and [themes](packages/coding-agent/docs/themes.md). Bundle them as [Pi packages](packages/coding-agent/docs/packages.md) and share via npm or git.
+ 
+ Pi ships with powerful defaults but skips features like sub-agents and plan mode. Ask Pi to build what you want, or install a package that does it your way.
+diff --git a/packages/agent/src/agent-loop.ts b/packages/agent/src/agent-loop.ts
+index 24497b29b..5b72a0451 100644
+--- a/packages/agent/src/agent-loop.ts
++++ b/packages/agent/src/agent-loop.ts
+@@ -1,6 +1,7 @@
+ /**
+  * Agent loop that works with AgentMessage throughout.
+  * Transforms to Message[] only at the LLM call boundary.
++ * 学习主线：runLoop 决定下一轮是否继续，streamAssistantResponse 处理模型流，executeToolCalls 处理工具。
+  */
+ 
+ import {
+@@ -116,6 +117,7 @@ export async function runAgentLoop(
+ 	signal: AbortSignal | undefined,
+ 	streamFn: StreamFn,
+ ): Promise<AgentMessage[]> {
++	// prompt 路径先把新输入和工具声明变化加入历史；返回值仅包含本次 run 新产生的消息。
+ 	const initialMessages = declareToolChanges(context, prompts);
+ 	const newMessages: AgentMessage[] = [...initialMessages];
+ 	const currentContext: AgentContext = {
+@@ -141,6 +143,7 @@ export async function runAgentLoopContinue(
+ 	signal: AbortSignal | undefined,
+ 	streamFn: StreamFn,
+ ): Promise<AgentMessage[]> {
++	// continuation 复用已有输入，不重新发送该输入的 message_start/message_end，也不把旧历史计入返回值。
+ 	if (context.messages.length === 0) {
+ 		throw new Error("Cannot continue: no messages in context");
+ 	}
+@@ -185,6 +188,7 @@ async function runLoop(
+ 	let pendingMessages: AgentMessage[] = (await config.getSteeringMessages?.()) || [];
+ 
+ 	// Outer loop: continues when queued follow-up messages arrive after agent would stop
++	// 外层接续低优先级 follow-up；内层持续处理工具结果和 steering，直到模型本来可以停下来。
+ 	while (true) {
+ 		let hasMoreToolCalls = true;
+ 
+@@ -192,6 +196,7 @@ async function runLoop(
+ 		while (hasMoreToolCalls || pendingMessages.length > 0) {
+ 			let preparedMessages: AgentMessage[] = [];
+ 			if (lastCompletedTurn) {
++				// 只有确实进入下一轮才调用此钩子；上层可在这里压缩上下文、换模型或补入消息。
+ 				const nextTurnSnapshot = await config.prepareNextTurn?.(lastCompletedTurn);
+ 				if (nextTurnSnapshot) {
+ 					currentContext = nextTurnSnapshot.context ?? currentContext;
+@@ -225,6 +230,7 @@ async function runLoop(
+ 			}
+ 			pendingMessages = [];
+ 
++			// 与 prepareNextTurn 不同，每次请求（包括首轮）都会执行 prepareRequest，此时待处理消息已加入上下文。
+ 			const requestUpdate = await config.prepareRequest?.(
+ 				{
+ 					context: currentContext,
+@@ -252,6 +258,7 @@ async function runLoop(
+ 			newMessages.push(message);
+ 
+ 			if (message.stopReason === "error" || message.stopReason === "aborted") {
++				// 模型失败/取消是硬退出；即使 finishTurn 要求 continue，也不会执行工具或再消费消息队列。
+ 				lastCompletedTurn = {
+ 					message,
+ 					toolResults: [],
+@@ -278,6 +285,7 @@ async function runLoop(
+ 						? await failToolCallsFromTruncatedMessage(toolCalls, emit)
+ 						: await executeToolCalls(currentContext, message, config, signal, emit);
+ 				toolResults.push(...executedToolBatch.messages);
++				// 通常工具结果需要再交给模型解读；整批工具都设置 terminate 时才取消这一自动续轮。
+ 				hasMoreToolCalls = !executedToolBatch.terminate;
+ 
+ 				for (const result of toolResults) {
+@@ -340,6 +348,7 @@ async function runLoop(
+  * system message is inserted before the first non-system pending message.
+  */
+ function declareToolChanges(context: AgentContext, pendingMessages: AgentMessage[]): AgentMessage[] {
++	// 可执行工具与模型看到的声明分开管理；把差量写成 system 消息后，历史重放才能还原当时的工具集。
+ 	let systemIndex = -1;
+ 	for (let i = pendingMessages.length - 1; i >= 0; i--) {
+ 		if (pendingMessages[i].role === "system") {
+@@ -394,6 +403,8 @@ async function streamAssistantResponse(
+ 	emit: AgentEventSink,
+ 	streamFunction: StreamFn,
+ ): Promise<AssistantMessage> {
++	// 两层转换职责不同：先在应用消息层裁剪/注入，再把自定义消息转换或过滤为 provider 可理解的消息。
++	// 这里只使用转换结果准备本次请求；不会把返回的消息数组自动写回 Agent 的完整历史。
+ 	// Apply context transform if configured (AgentMessage[] → AgentMessage[])
+ 	let messages = context.messages;
+ 	if (config.transformContext) {
+@@ -422,6 +433,7 @@ async function streamAssistantResponse(
+ 	let addedPartial = false;
+ 
+ 	for await (const event of response) {
++		// provider 的 text/thinking/toolcall 增量统一包成 message_update，界面无需理解各厂商的原始协议。
+ 		switch (event.type) {
+ 			case "start":
+ 				partialMessage = event.partial;
+@@ -523,6 +535,7 @@ async function executeToolCalls(
+ 	emit: AgentEventSink,
+ ): Promise<ExecutedToolCallBatch> {
+ 	const toolCalls = assistantMessage.content.filter((c) => c.type === "toolCall");
++	// 只要这一批里有一个工具要求串行，整批就走串行路径，避免其他工具与它同时产生副作用。
+ 	const hasSequentialToolCall = toolCalls.some(
+ 		(tc) => currentContext.tools?.find((t) => t.name === tc.name)?.executionMode === "sequential",
+ 	);
+@@ -599,6 +612,7 @@ async function executeToolCallsParallel(
+ ): Promise<ExecutedToolCallBatch> {
+ 	const finalizedCalls: FinalizedToolCallEntry[] = [];
+ 
++	// 先逐个校验参数并等待 beforeToolCall；预检完成后，才同时启动所有获准的 execute。
+ 	for (const toolCall of toolCalls) {
+ 		await emit({
+ 			type: "tool_execution_start",
+@@ -643,6 +657,7 @@ async function executeToolCallsParallel(
+ 		});
+ 	}
+ 
++	// 执行结束事件按完成时间发出；Promise.all 保留原调用顺序，随后按该顺序写 toolResult 历史。
+ 	const orderedFinalizedCalls = await Promise.all(
+ 		finalizedCalls.map((entry) => (typeof entry === "function" ? entry() : Promise.resolve(entry))),
+ 	);
+@@ -713,6 +728,7 @@ async function prepareToolCall(
+ 	signal: AbortSignal | undefined,
+ 	tools: readonly AgentTool<any>[] = currentContext.tools ?? [],
+ ): Promise<PreparedToolCall | ImmediateToolCallOutcome> {
++	// 工具名、模型生成的参数、钩子阻止或取消都在此变成错误结果，保证每个 toolCall 都有对应结果。
+ 	// Once aborted, skip preparation and the hooks; callers still record this result, so no call
+ 	// is left without one (#9986).
+ 	if (signal?.aborted) {
+@@ -826,6 +842,7 @@ async function executePreparedToolCall(
+ 	signal: AbortSignal | undefined,
+ 	onUpdate: ToolUpdateSink,
+ ): Promise<ExecutedToolCallOutcome> {
++	// 工具抛错被转成 isError 结果供模型判断如何补救；它不等于整段 Agent run 失败。
+ 	const updateEvents: Promise<void>[] = [];
+ 	let acceptingUpdates = true;
+ 	const startedAt = performance.now();
+diff --git a/packages/agent/src/agent.ts b/packages/agent/src/agent.ts
+index c0a482d3a..2633f5879 100644
+--- a/packages/agent/src/agent.ts
++++ b/packages/agent/src/agent.ts
+@@ -1,3 +1,4 @@
++// 学习入口：Agent 管理一段对话的内存状态、消息队列和事件订阅；模型/工具的循环调度在 agent-loop.ts。
+ import {
+ 	type ClientIdentity,
+ 	createInitialSystemMessage,
+@@ -81,6 +82,7 @@ export type AgentInitialState = Partial<
+ >;
+ 
+ function createMutableAgentState(initialState?: AgentInitialState): MutableAgentState {
++	// 提示词与工具声明也属于消息历史；systemPrompt 通过重放 system 消息得出，而不是另一份可变配置。
+ 	let tools = initialState?.tools?.slice() ?? [];
+ 	let messages = initialState?.messages?.slice() ?? [];
+ 	const initialMessage = createInitialSystemMessage(initialState?.systemPrompt, tools.map(toToolDeclaration));
+@@ -190,6 +192,9 @@ type ActiveRun = {
+  *
+  * `Agent` owns the current transcript, emits lifecycle events, executes tools,
+  * and exposes queueing APIs for steering and follow-up messages.
++ *
++ * 一次 prompt/continue 是一次 run；run 可以包含多个 turn，每个 turn 对应一次模型回答及其工具结果。
++ * 这里不负责会话文件或界面：上层应用通过 subscribe 消费事件，自行保存和展示。
+  */
+ export class Agent {
+ 	private _state: MutableAgentState;
+@@ -306,11 +311,13 @@ export class Agent {
+ 
+ 	/** Queue a message to be injected after the current assistant turn finishes. */
+ 	steer(message: AgentMessage): void {
++		// 插话等当前回答及其整批工具调用完成后生效，不会强行打断正在执行的工具。
+ 		this.steeringQueue.enqueue(message);
+ 	}
+ 
+ 	/** Queue a message to run only after the agent would otherwise stop. */
+ 	followUp(message: AgentMessage): void {
++		// 后续任务的优先级更低：工具循环和 steering 消息都没有下一步时，才轮到这个队列。
+ 		this.followUpQueue.enqueue(message);
+ 	}
+ 
+@@ -380,6 +387,7 @@ export class Agent {
+ 	async prompt(message: AgentMessage | AgentMessage[]): Promise<void>;
+ 	async prompt(input: string, images?: ImageContent[]): Promise<void>;
+ 	async prompt(input: string | AgentMessage | AgentMessage[], images?: ImageContent[]): Promise<void> {
++		// 同一个 Agent 只允许一个活动 run；运行时追加任务必须经队列，避免并发修改同一段历史。
+ 		if (this.activeRun) {
+ 			throw new Error(
+ 				"Agent is already processing a prompt. Use steer() or followUp() to queue messages, or wait for completion.",
+@@ -391,6 +399,7 @@ export class Agent {
+ 
+ 	/** Continue from the current transcript. The last message must be a user or tool-result message. */
+ 	async continue(): Promise<void> {
++		// 与 prompt 的区别是通常不新增输入；若历史已以 assistant 结束，只能用排队消息开启新一轮。
+ 		if (this.activeRun) {
+ 			throw new Error("Agent is already processing. Wait for completion before continuing.");
+ 		}
+@@ -467,6 +476,7 @@ export class Agent {
+ 	}
+ 
+ 	private createContextSnapshot(): AgentContext {
++		// 循环使用自己的顶层数组；对外 state 的消息提交由 processEvents(message_end) 统一完成。
+ 		return {
+ 			messages: this._state.messages.slice(),
+ 			tools: this._state.tools.slice(),
+@@ -533,6 +543,7 @@ export class Agent {
+ 		try {
+ 			await executor(abortController.signal);
+ 		} catch (error) {
++			// 正常的 provider 失败会作为流事件返回；这里兜住异常抛出，并补齐失败消息和结束事件。
+ 			await this.handleRunFailure(error, abortController.signal.aborted);
+ 		} finally {
+ 			this.finishRun();
+@@ -558,6 +569,7 @@ export class Agent {
+ 	}
+ 
+ 	private finishRun(): void {
++		// 包括 agent_end 在内的异步监听器都返回后，waitForIdle 才完成，下一次 prompt 才能进入。
+ 		this._state.isStreaming = false;
+ 		this._state.streamingMessage = undefined;
+ 		this._state.pendingToolCalls = new Set<string>();
+@@ -573,6 +585,7 @@ export class Agent {
+ 	 * and `finishRun()` clears runtime-owned state.
+ 	 */
+ 	private async processEvents(event: AgentEvent): Promise<void> {
++		// 先更新状态再通知订阅者：界面收到事件时，state 已经反映该事件；流式草稿不会逐次追加到历史。
+ 		switch (event.type) {
+ 			case "message_start":
+ 				this._state.streamingMessage = event.message;
+diff --git a/packages/agent/src/types.ts b/packages/agent/src/types.ts
+index 24bdd7531..32469e810 100644
+--- a/packages/agent/src/types.ts
++++ b/packages/agent/src/types.ts
+@@ -1,3 +1,4 @@
++// 学习地图：本文件定义模型流、循环钩子、消息/状态、可执行工具和事件之间的契约。
+ import type {
+ 	Api,
+ 	AssistantMessage,
+@@ -29,6 +30,8 @@ import type { Static } from "@earendil-works/pi-schema";
+  * - Must return an AssistantMessageEventStream.
+  * - Failures must be encoded in the returned stream via protocol events and a
+  *   final AssistantMessage with stopReason "error" or "aborted" and errorMessage.
++ *
++ * 这是 agent 与 pi-ai/provider 的边界：失败也必须走消息流，循环才能统一发出 turn_end 和 agent_end。
+  */
+ export type StreamFn = (
+ 	model: Model<Api>,
+@@ -370,6 +373,7 @@ export interface CustomAgentMessages {
+  * AgentMessage: Union of LLM messages + custom messages.
+  * This abstraction allows apps to add custom message types while maintaining
+  * type safety and compatibility with the base LLM messages.
++ * 应用消息可以比模型消息丰富；真正请求模型前，convertToLlm 必须转换或过滤掉应用专用类型。
+  */
+ export type AgentMessage = Message | CustomAgentMessages[keyof CustomAgentMessages];
+ 
+@@ -378,6 +382,7 @@ export type AgentMessage = Message | CustomAgentMessages[keyof CustomAgentMessag
+  *
+  * `tools` and `messages` use accessor properties so implementations can copy
+  * assigned arrays before storing them.
++ * messages 保存已结束的消息，streamingMessage 保存当前草稿；isStreaming 覆盖整次 run，而非仅网络收包。
+  */
+ export interface AgentState {
+ 	/**
+@@ -420,7 +425,10 @@ export interface AgentState {
+ 	readonly errorMessage?: string;
+ }
+ 
+-/** Final or partial result produced by a tool. */
++/**
++ * Final or partial result produced by a tool.
++ * content 是返回模型的正文；details 供界面/日志使用；structuredContent 供程序调用者读取，不进入模型正文。
++ */
+ export interface AgentToolResult<T = JsonValue | undefined> {
+ 	/** Text or image content returned to the model. */
+ 	content: (TextContent | ImageContent)[];
+@@ -474,6 +482,7 @@ type IsAny<T> = boolean extends (T extends never ? true : false) ? true : false;
+ /**
+  * Tool definition used by the agent runtime. `parameters` is any JSON Schema object; see {@link AgentToolParams} for
+  * the type `execute` receives.
++ * 模型只看到名称、说明和参数声明；真正的副作用由运行时查找此对象并调用 execute 完成。
+  */
+ export interface AgentTool<TParameters extends object = object, TDetails = any> extends Tool<TParameters> {
+ 	/** Human-readable label for UI display. */
+@@ -524,6 +533,9 @@ export interface AgentContext {
+  * `agent_end` is the last event emitted for a run, but awaited `Agent.subscribe()`
+  * listeners for that event are still part of run settlement. The agent becomes
+  * idle only after those listeners finish.
++ *
++ * 三层生命周期：一次 run 包含多个 turn；一个 turn 包含一次 assistant 回答及该回答触发的全部工具结果。
++ * message_update 是草稿增量，message_end 才把完整消息提交到 Agent.state.messages。
+  */
+ export type AgentEvent =
+ 	// Agent lifecycle
+diff --git a/packages/ai/src/index.ts b/packages/ai/src/index.ts
+index ebff33ebc..b08e8a221 100644
+--- a/packages/ai/src/index.ts
++++ b/packages/ai/src/index.ts
+@@ -1,3 +1,5 @@
++// 学习入口：这里只导出协议、Models 和通用工具；具体厂商由 providers/* 的工厂显式注册。
++// 因此只导入核心包不会自动加载所有厂商 SDK；旧版全局调用接口位于 compat 子入口。
+ // Core only, side-effect free: no generated catalogs, no provider factories,
+ // no api-registry, no OAuth implementations, no compat. Provider factories
+ // live under "@earendil-works/pi-ai/providers/*", API implementations under
+diff --git a/packages/ai/src/models.ts b/packages/ai/src/models.ts
+index d89c77f35..509460e4e 100644
+--- a/packages/ai/src/models.ts
++++ b/packages/ai/src/models.ts
+@@ -155,6 +155,7 @@ type ProviderModel<TApi extends Api> = Model<TApi> | ImageModel<ImageApi> | Clas
+  * their operation-specific API unions. Inside a `Models` collection providers
+  * are held as `Provider<Api>`.
+  */
++// Provider 表示一个服务商：负责模型目录、认证方式和 API 实现；Model 则只是其中一个模型的描述。
+ export interface Provider<TApi extends Api = Api> {
+ 	readonly id: string;
+ 	readonly name: string;
+@@ -405,6 +406,8 @@ function mergeHeaders(
+ 	return merged;
+ }
+ 
++// Models 是一次应用实例持有的服务商集合。按 model.provider 找服务商，再由服务商按 model.api 选协议。
++// 这一层准备认证、上下文和观测信息；工具函数的实际执行由上层 Agent 或 Durable 负责。
+ class ModelsImpl implements MutableModels {
+ 	private providers = new Map<string, Provider>();
+ 	private credentials: CredentialStore;
+@@ -527,6 +530,7 @@ class ModelsImpl implements MutableModels {
+ 		signal: AbortSignal,
+ 		publication: ModelsPublication,
+ 	): Promise<boolean> {
++		// 同一服务商的发布排队，并检查刷新代次，防止较早的慢请求覆盖后来刷新得到的模型目录。
+ 		const previous = this.publicationChains.get(providerId) ?? Promise.resolve();
+ 		const queued = (async () => {
+ 			await previous.catch(() => {});
+@@ -594,6 +598,7 @@ class ModelsImpl implements MutableModels {
+ 						credentialError = error;
+ 					}
+ 
++					// 先恢复缓存让目录可用，再尝试联网更新；网络失败不必丢掉上次已知模型。
+ 					// Restore cached provider state before auth resolution or network access.
+ 					await this.runProviderRefreshPhase(provider, storedCredential, false, undefined, generation, signal);
+ 					if (credentialError !== undefined) throw credentialError;
+@@ -902,6 +907,7 @@ class ModelsImpl implements MutableModels {
+ 		}
+ 		const auth = resolution.auth;
+ 
++		// 先解析服务商认证，再合并模型和本次请求的覆盖项；调用方的显式参数优先。
+ 		// Explicit request options win per-field; the Models-only transform runs last.
+ 		const apiKey = options?.apiKey ?? auth.apiKey;
+ 		const requestModel: TModel = auth.baseUrl ? { ...model, baseUrl: auth.baseUrl } : model;
+@@ -931,6 +937,8 @@ class ModelsImpl implements MutableModels {
+ 		context: Context,
+ 		options?: ModelsApiStreamOptions<TApi>,
+ 	): AssistantMessageEventStream {
++		// 对外允许 systemPrompt/tools 简写，进入厂商协议前统一折叠为消息序列里的 system 消息。
++		// lazyStream 立即返回事件流，异步认证或加载失败也会作为流中的 error 传给消费者。
+ 		const transcript = normalizeContext(context);
+ 		return lazyStream(
+ 			model,
+@@ -952,10 +960,12 @@ class ModelsImpl implements MutableModels {
+ 		context: Context,
+ 		options?: ModelsApiStreamOptions<TApi>,
+ 	): Promise<AssistantMessage> {
++		// complete 复用同一个流式请求，只等待最终消息；不会另发一遍请求。
+ 		return this.stream(model, context, options).result();
+ 	}
+ 
+ 	streamSimple(model: Model<Api>, context: Context, options?: ModelsSimpleStreamOptions): AssistantMessageEventStream {
++		// Simple 使用跨服务商通用的 reasoning 等选项，由具体 API 适配器映射成厂商参数。
+ 		const transcript = normalizeContext(context);
+ 		return lazyStream(
+ 			model,
+@@ -1056,6 +1066,7 @@ class ModelsImpl implements MutableModels {
+ 	}
+ }
+ 
++/** 创建独立的模型服务集合；默认凭据和模型目录存储都在内存中，需要持久化时由调用方注入。 */
+ export function createModels(options?: CreateModelsOptions): MutableModels {
+ 	return new ModelsImpl(options);
+ }
+@@ -1106,6 +1117,7 @@ export interface CreateProviderOptions<TApi extends Api = Api> {
+  * `api`/`images`/`classifiers` is required; empty maps are rejected.
+  */
+ export function createProvider<TApi extends Api = Api>(input: CreateProviderOptions<TApi>): Provider<TApi> {
++	// 服务商和通信协议并非一一对应：同一服务商可按 model.api 转发到不同聊天、图像或分类实现。
+ 	const single =
+ 		input.api && typeof (input.api as ProviderStreams).stream === "function"
+ 			? (input.api as ProviderStreams)
+diff --git a/packages/ai/src/utils/event-stream.ts b/packages/ai/src/utils/event-stream.ts
+index eb968c016..4393d9a02 100644
+--- a/packages/ai/src/utils/event-stream.ts
++++ b/packages/ai/src/utils/event-stream.ts
+@@ -22,6 +22,8 @@ class FifoQueue<T> {
+ 	}
+ }
+ 
++// 同一响应有两个读取入口：for await 消费增量事件，result() 等待最终结果。
++// 事件由共享队列取走，因此这里不是给多个订阅者各复制一份事件的广播器。
+ // Generic event stream class for async iteration
+ export class EventStream<T, R = T> implements AsyncIterable<T> {
+ 	private queue = new FifoQueue<T>();
+@@ -44,6 +46,7 @@ export class EventStream<T, R = T> implements AsyncIterable<T> {
+ 		if (this.done) return;
+ 
+ 		if (this.isComplete(event)) {
++			// 先确定最终结果，再把终止事件交给迭代器；result() 不依赖调用方是否消费了事件。
+ 			this.done = true;
+ 			this.resolveFinalResult(this.extractResult(event));
+ 		}
+@@ -71,6 +74,7 @@ export class EventStream<T, R = T> implements AsyncIterable<T> {
+ 
+ 	async *[Symbol.asyncIterator](): AsyncIterator<T> {
+ 		while (true) {
++			// 先排空队列再判断结束，保证终止前已经产生的 delta 和终止事件都能被读到。
+ 			if (this.queue.length > 0) {
+ 				yield this.queue.dequeue()!;
+ 			} else if (this.done) {
+@@ -99,6 +103,7 @@ export class AssistantMessageEventStream extends EventStream<AssistantMessageEve
+ 	readonly #startedAtMonotonic = performance.now();
+ 
+ 	constructor() {
++		// 错误也收敛为 AssistantMessage：result() 返回带 stopReason/errorMessage 的消息，供上层判断。
+ 		super(
+ 			(event) => event.type === "done" || event.type === "error",
+ 			(event) => {
+diff --git a/packages/ai/src/utils/transcript.ts b/packages/ai/src/utils/transcript.ts
+index e9bec79f8..127e4bb6b 100644
+--- a/packages/ai/src/utils/transcript.ts
++++ b/packages/ai/src/utils/transcript.ts
+@@ -28,6 +28,7 @@ export function createInitialSystemMessage(
+  * provider-facing function expects the result.
+  */
+ export function normalizeContext(context: Context): TranscriptContext {
++	// 这是应用上下文到厂商协议的边界：prompt 和工具声明从独立字段进入统一消息历史。
+ 	const initialMessage = createInitialSystemMessage(context.systemPrompt, context.tools);
+ 	const messages = initialMessage ? [initialMessage, ...context.messages] : context.messages;
+ 	return { messages } as TranscriptContext;
+@@ -56,6 +57,7 @@ export function withoutInitialSystemMessage(messages: Message[]): Message[] {
+ 
+ /** Resolve the tools available after applying every transcript delta in order. */
+ export function getCurrentTools(messages: TranscriptMessages): Tool[] {
++	// 工具集可以在会话中变化；按时间重放 system 消息的增删，才能得到本轮真正可用的工具。
+ 	const tools = new Map<string, Tool>();
+ 	for (const message of messages) {
+ 		if (!isSystemMessage(message)) continue;
+@@ -106,6 +108,7 @@ export function getCurrentSystemPrompt(messages: TranscriptMessages): string {
+  * system message leads, and every later system message is dropped.
+  */
+ export function collapseSystemMessages(context: TranscriptContext): TranscriptContext {
++	// 有些 API 只接受开头的 system：先重放出当前指令和工具状态，再合并成它能接受的请求。
+ 	const head = getCurrentSystemMessage(context.messages);
+ 	const messages = context.messages.filter((message) => message.role !== "system");
+ 	return { messages: head ? [head, ...messages] : messages } as TranscriptContext;
+diff --git a/packages/coding-agent/src/core/agent-session.ts b/packages/coding-agent/src/core/agent-session.ts
+index 97ea8342d..9f6193a6a 100644
+--- a/packages/coding-agent/src/core/agent-session.ts
++++ b/packages/coding-agent/src/core/agent-session.ts
+@@ -11,6 +11,10 @@
+  * - Session switching and branching
+  *
+  * Modes use this class and add their own I/O layer on top.
++ *
++ * 中文导读：Agent 负责通用的模型/工具循环；本类负责将循环接入编码助手的历史、扩展与恢复策略。
++ * 阅读主线是 prompt → _startRun → agent.prompt，事件经 _handleAgentEvent 记录到 SessionManager。
++ * 一次底层 agent_end 后仍可能压缩、重试或继续；agent_settled 才表示本次会话运行已经收尾。
+  */
+ 
+ import { readFileSync } from "node:fs";
+@@ -567,6 +571,7 @@ export class AgentSession {
+ 		this._baseToolsOverride = config.baseToolsOverride;
+ 		this._sessionStartEvent = config.sessionStartEvent ?? { type: "session_start", reason: "startup" };
+ 
++		// 持久化订阅在构造时就建立，不依赖界面是否订阅，因此 print、RPC 与交互模式共享记录行为。
+ 		// Always subscribe to agent events for internal handling
+ 		// (session persistence, extensions, auto-compaction, retry logic)
+ 		this._unsubscribeAgent = this.agent.subscribe(this._handleAgentEvent);
+@@ -871,6 +876,8 @@ export class AgentSession {
+ 		return { ...context, messages: this.sessionManager.buildSessionProjection().messages };
+ 	}
+ 
++	// 每次请求从会话树生成模型上下文：原始记录、当前分支与真正发送的消息是三个不同视角。
++	// 虚拟模型也在此按请求路由为物理模型，Agent 中保留的仍是用户选择的虚拟模型。
+ 	private _installAgentRequestProjection(): void {
+ 		const previousPrepareRequest = this.agent.prepareRequest;
+ 		this.agent.prepareRequest = async (request, signal) => {
+@@ -1186,6 +1193,8 @@ export class AgentSession {
+ 		this._resolveIdleWaitIfIdle();
+ 	}
+ 
++	// 先让扩展处理并向界面发布事件，再在 message_end 记录完成的消息；增量 token 不逐个写历史。
++	// 扩展可以替换结束消息，记录时使用的是处理后的内容，工具结果与调用的顺序必须保持成对。
+ 	/** Internal handler for agent events - shared by subscribe and reconnect */
+ 	private _handleAgentEvent = async (event: AgentEvent): Promise<void> => {
+ 		// An abort requested while the run was starting, e.g. during before_agent_start, stops it
+@@ -1818,6 +1827,8 @@ export class AgentSession {
+ 		return Array.from(unique);
+ 	}
+ 
++	// 将当前工具、技能摘要、AGENTS.md 等上下文文件和自定义提示汇总为结构化提示选项。
++	// 后续请求按 section 差异生成 system 消息，使提示和工具集合的变化也能随会话重放。
+ 	private _rebuildSystemPrompt(toolNames: string[]): void {
+ 		const validToolNames = toolNames.filter((name) => this._toolRegistry.has(name));
+ 		const toolSnippets: Record<string, string> = {};
+@@ -1978,6 +1989,8 @@ export class AgentSession {
+ 	 * starting another, and an abort requested meanwhile aborts the run as soon as it exists.
+ 	 * @param onStarted Called once the run's messages are prepared, before the first request.
+ 	 */
++	// 这是会话级运行：包住底层 Agent 循环，并在其结束后处理重试、压缩恢复和扩展追加工作。
++	// 因此启动新运行的 prompt 要等到 agent_settled 的收尾流程后才完成；排队输入则直接返回。
+ 	private async _startRun(trigger: BeforeAgentStartTrigger, onStarted?: () => void): Promise<void> {
+ 		this._isAgentRunActive = true;
+ 		this._agentRunAbortRequested = false;
+@@ -2031,6 +2044,7 @@ export class AgentSession {
+ 	 * message followed by pending nextTurn messages (consumed here) and handler messages, with a
+ 	 * system patch first when the prompt changed.
+ 	 */
++	// before_agent_start 可以调整本次模型/工具/提示；随后才按最终模型处理图片并补齐起始消息。
+ 	private async _prepareRun(trigger: BeforeAgentStartTrigger): Promise<AgentMessage[]> {
+ 		// Check if we need to compact before sending (catches aborted responses).
+ 		// The starting message is sent below, so do not call agent.continue() here.
+@@ -2198,6 +2212,8 @@ export class AgentSession {
+ 	 * @throws Error if streaming and no streamingBehavior specified
+ 	 * @throws Error if no model selected or no API key available (when not streaming)
+ 	 */
++	// 用户输入先经过扩展命令、input 钩子与技能/模板展开；运行中则排队，空闲时校验认证并启动。
++	// 这里的两次 isStreaming 检查用于跨 await 的并发输入，避免两个输入同时启动同一个 Agent。
+ 	async prompt(text: string, options?: PromptOptions): Promise<void> {
+ 		if (this._isEmittingAgentSettled) {
+ 			this._deferredSettledActions.push(async () => await this.prompt(text, options));
+@@ -2984,6 +3000,7 @@ export class AgentSession {
+ 	 *
+ 	 * @param customInstructions Optional instructions for the compaction summary
+ 	 */
++	// 压缩追加摘要与保留边界，再重建模型可见消息；原始历史仍在，手动压缩不会自动续跑被中止的任务。
+ 	async compact(customInstructions?: string): Promise<CompactionResult> {
+ 		await this.abort();
+ 		this._compactionAbortController = new AbortController();
+@@ -3167,6 +3184,8 @@ export class AgentSession {
+ 	 * @param skipAbortedCheck If false, include aborted messages (for pre-prompt check). Default: true
+ 	 * @returns Whether the post-run loop should call `agent.continue()` for overflow recovery or queued messages
+ 	 */
++	// 主动达到阈值时压缩供后续使用；溢出/可恢复截断则可省略失败响应、压缩并尝试恢复一次。
++	// 返回值表示是否要继续 Agent，不等于是否执行过压缩，已成功完成的回复不会因此重复生成。
+ 	private async _checkCompaction(assistantMessage: AssistantMessage, skipAbortedCheck = true): Promise<boolean> {
+ 		const settings = this.settingsManager.getCompactionSettings(this.model);
+ 		if (!settings.enabled) return false;
+@@ -3827,6 +3846,8 @@ export class AgentSession {
+ 		return this._isDeclarable(name) && this._toolDefinitions.get(name)?.definition.defaultActive !== false;
+ 	}
+ 
++	// 此处的 runtime 指本会话内部的扩展与工具组装：创建工具定义、绑定扩展能力，再建立启用工具集。
++	// 外层 AgentSessionRuntime 则负责整个会话及其 cwd 服务的替换，两者管理的生命周期不同。
+ 	private _buildRuntime(options: {
+ 		activeToolNames?: string[];
+ 		flagValues?: Map<string, boolean | string>;
+@@ -3986,6 +4007,8 @@ export class AgentSession {
+ 	 * Prepare a retryable error for continuation with exponential backoff.
+ 	 * @returns true if the caller should continue the agent, false otherwise
+ 	 */
++	// 临时服务错误按预算退避重试；失败记录留在原始历史中，以 context_edit 从请求上下文省略。
++	// 上下文溢出走压缩恢复路径，不在这里反复提交同一份过长上下文。
+ 	private async _prepareRetry(message: AssistantMessage): Promise<boolean> {
+ 		const settings = this.settingsManager.getRetrySettings();
+ 		if (!settings.enabled) {
+diff --git a/packages/coding-agent/src/core/sdk.ts b/packages/coding-agent/src/core/sdk.ts
+index bd5779f93..5aca648d5 100644
+--- a/packages/coding-agent/src/core/sdk.ts
++++ b/packages/coding-agent/src/core/sdk.ts
+@@ -1,3 +1,7 @@
++/**
++ * SDK 的组装入口：将模型运行时、资源加载器、会话历史与通用 Agent 连接成 AgentSession。
++ * CLI 与嵌入式使用共享此入口；具体界面不参与模型和工具循环的实现。
++ */
+ import { join } from "node:path";
+ import { Agent, type AgentMessage, setDefaultStreamFn, type ThinkingLevel } from "@earendil-works/pi-agent-core";
+ import type { ModelsSimpleStreamOptions } from "@earendil-works/pi-ai";
+@@ -156,6 +160,9 @@ function getDefaultAgentDir(): string {
+ /**
+  * Create an AgentSession with the specified options.
+  *
++ * 阅读顺序：解析目录和服务 → 恢复模型/历史 → 选择工具 → 创建 Agent → 包装 AgentSession。
++ * Agent 管一次运行中的消息和工具循环；AgentSession 再负责编码助手的资源、扩展与会话生命周期。
++ *
+  * @example
+  * ```typescript
+  * // Minimal - uses defaults
+@@ -197,6 +204,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
+ 	const modelsPath = options.agentDir ? join(agentDir, "models.json") : undefined;
+ 	const modelRuntime = options.modelRuntime ?? (await ModelRuntime.create({ authPath, modelsPath }));
+ 
++	// 配置、持久化历史和可加载资源职责分开，调用方可替换任一服务以嵌入自己的应用。
+ 	const settingsManager = options.settingsManager ?? SettingsManager.create(cwd, agentDir);
+ 	const sessionManager = options.sessionManager ?? SessionManager.create(cwd, getDefaultSessionDir(cwd, agentDir));
+ 
+@@ -206,6 +214,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
+ 		time("resourceLoader.reload");
+ 	}
+ 
++	// 从当前分支重建模型可见的历史；会话文件中的其他分支不会一起送给模型。
+ 	// Check if session has existing data to restore
+ 	const existingSession = sessionManager.buildSessionContext();
+ 	const hasExistingSession = existingSession.messages.length > 0;
+@@ -277,6 +286,8 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
+ 		thinkingLevel = clampThinkingLevel(model, thinkingLevel) as ThinkingLevel;
+ 	}
+ 
++	// 这里先计算工具选择规则，真正的工具注册及扩展包装由下面的 AgentSession 完成。
++	// 注册过的工具与当前启用的工具并不等价，MCP 的保留规则也在 options.tools 中单独约定。
+ 	const toolListError = options.tools ? getToolListError(options.tools) : undefined;
+ 	if (toolListError) throw new Error(`Invalid tools option: ${toolListError}`);
+ 	const defaultToolNames = options.noTools ? [] : (settingsManager.getDefaultTools() ?? DEFAULT_TOOL_NAMES);
+@@ -293,6 +304,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
+ 	const isExcludedTool = excludedToolNames ? createToolNameMatcher(excludedToolNames) : undefined;
+ 	const initialActiveToolNames = (selectedToolNames ?? defaultToolNames).filter((name) => !isExcludedTool?.(name));
+ 
++	// 发给模型前才将应用消息转换为统一 LLM 消息；原始会话历史仍可保留应用自己的消息类型。
+ 	// Create convertToLlm wrapper that filters images if blockImages is enabled (defense-in-depth)
+ 	const convertToLlmWithBlockImages = (messages: AgentMessage[]): Message[] => {
+ 		const converted = convertToLlm(messages);
+@@ -400,6 +412,8 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
+ 		});
+ 	};
+ 
++	// 向通用 Agent 注入模型访问方式，避免 Agent 核心依赖 CLI 配置、登录状态或具体服务商。
++	// 初始工具和系统提示先留空，随后由 AgentSession 根据已加载资源和当前工具集合建立。
+ 	const agent = new Agent({
+ 		initialState: {
+ 			systemPrompt: "",
+@@ -425,6 +439,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
+ 		onResponse: handleProviderResponse,
+ 		onProviderStreamEvent: handleProviderStreamEvent,
+ 		sessionId: sessionManager.getSessionId(),
++		// 每次请求先让扩展调整上下文，再执行上面的 convertToLlm；两步都不等于改写历史文件。
+ 		transformContext: async (messages) => {
+ 			const runner = extensionRunnerRef.current;
+ 			if (!runner) return messages;
+@@ -452,6 +467,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
+ 		sessionManager.appendThinkingLevelChange(thinkingLevel);
+ 	}
+ 
++	// 会话层把 Agent 事件连接到历史记录和扩展，并建立工具与系统提示；模式层只需操作 session。
+ 	const session = new AgentSession({
+ 		agent,
+ 		sessionManager,
+diff --git a/packages/coding-agent/src/core/tools/read.ts b/packages/coding-agent/src/core/tools/read.ts
+index f3fb60494..2c59ad5c1 100644
+--- a/packages/coding-agent/src/core/tools/read.ts
++++ b/packages/coding-agent/src/core/tools/read.ts
+@@ -11,6 +11,7 @@ import { readRenderers } from "./renderers/read.ts";
+ import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
+ import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize, type TruncationResult, truncateHead } from "./truncate.ts";
+ 
++// 模型只看到工具名、说明和这个参数 schema；真正的文件访问由下方 execute 在宿主进程执行。
+ const readSchema = Type.Object({
+ 	path: Type.String({ description: "Path to the file to read (relative or absolute)" }),
+ 	offset: Type.Optional(Type.Number({ description: "Line number to start reading from (1-indexed)" })),
+@@ -232,6 +233,7 @@ export function createReadToolDefinition(
+ ): ToolDefinition<typeof readSchema, ReadToolDetails | undefined> {
+ 	const autoResizeImages = options?.autoResizeImages ?? true;
+ 	const fallbackResizeOptions = options?.resizeOptions;
++	// 用 operations 隔开工具语义与文件系统，调用方可把相同的 read 接口接到远程环境。
+ 	const ops = options?.operations ?? defaultReadOperations;
+ 	return {
+ 		name: "read",
+@@ -264,6 +266,7 @@ export function createReadToolDefinition(
+ 
+ 					(async () => {
+ 						try {
++							// 执行时的会话 cwd 优先，避免切换工作目录后仍按创建工具时的旧目录解析路径。
+ 							const absolutePath = await resolveReadPathAsync(path, ctx?.cwd || cwd);
+ 							if (aborted) return;
+ 							// Check if file exists and is readable.
+@@ -311,6 +314,7 @@ export function createReadToolDefinition(
+ 								if (startLine >= totalFileLines) {
+ 									throw new Error(`Offset ${offset} is beyond end of file (${totalFileLines} lines total)`);
+ 								}
++								// 读取范围与输出上限是两回事：先选 offset/limit，再限制送给模型的文本大小。
+ 								// A user-specified limit is honored before truncation.
+ 								const userLimitedLines =
+ 									limit === undefined ? undefined : Math.min(startLine + limit, totalFileLines) - startLine;
+@@ -352,6 +356,7 @@ export function createReadToolDefinition(
+ 						}
+ 					})();
+ 				},
++				// content 供模型读取，details 供界面展示；structuredContent 供 codemode 等程序调用方使用。
+ 			).then((result) => ({ ...result, structuredContent: toReadOutput(result.content) }));
+ 		},
+ 		...readRenderers,
+diff --git a/packages/coding-agent/src/core/tools/tool-definition-wrapper.ts b/packages/coding-agent/src/core/tools/tool-definition-wrapper.ts
+index 700dfd35c..316aee7ec 100644
+--- a/packages/coding-agent/src/core/tools/tool-definition-wrapper.ts
++++ b/packages/coding-agent/src/core/tools/tool-definition-wrapper.ts
+@@ -28,6 +28,8 @@ export function wrapToolDefinition<TDetails = unknown>(
+ 	definition: ToolDefinition<any, TDetails>,
+ 	ctxFactory?: ToolContextFactory,
+ ): AgentTool<any, TDetails> {
++	// ToolDefinition 带有 CLI 扩展/展示信息；AgentTool 保留通用循环需要的声明、调度策略和执行入口。
++	// 通过执行上下文工厂传递会话能力，通用 Agent 本身不需要依赖 CLI 的实现。
+ 	return {
+ 		name: definition.name,
+ 		label: definition.label,
+diff --git a/packages/coding-agent/src/main.ts b/packages/coding-agent/src/main.ts
+index dbd72f52b..d6708bf9a 100644
+--- a/packages/coding-agent/src/main.ts
++++ b/packages/coding-agent/src/main.ts
+@@ -3,6 +3,9 @@
+  *
+  * This file handles CLI argument parsing and translates them into
+  * createAgentSession() options. The SDK does the heavy lifting.
++ *
++ * 架构阅读入口：这里负责启动与模式选择，模型调用和工具循环继续交给 SDK 与 Agent。
++ * 先确定要恢复的会话及其工作目录，再创建该目录对应的配置、资源和模型运行时。
+  */
+ 
+ import { createInterface } from "node:readline";
+@@ -107,6 +110,7 @@ function isTruthyEnvFlag(value: string | undefined): boolean {
+ 	return value === "1" || value.toLowerCase() === "true" || value.toLowerCase() === "yes";
+ }
+ 
++// 模式只决定输入输出方式：交互界面、一次性文本/JSON、RPC 最终复用同一套会话核心。
+ function resolveAppMode(parsed: Args, stdinIsTTY: boolean, stdoutIsTTY: boolean): AppMode {
+ 	if (parsed.mode === "rpc") {
+ 		return "rpc";
+@@ -397,6 +401,7 @@ function forkSessionOrExit(sourcePath: string, cwd: string, sessionDir?: string,
+ 	}
+ }
+ 
++// SessionManager 管理会话历史与分支；这里仅按启动参数决定新建、恢复、派生或只存内存。
+ export async function createSessionManager(
+ 	parsed: Args,
+ 	cwd: string,
+@@ -490,6 +495,7 @@ export async function createSessionManager(
+ 	return SessionManager.create(cwd, sessionDir, { id: parsed.sessionId });
+ }
+ 
++// 将 CLI 的显式选择转成 SDK 参数；未指定的模型、思考级别等仍由 SDK 按历史和设置解析。
+ function buildSessionOptions(
+ 	parsed: Args,
+ 	scopedModels: ScopedModel[],
+@@ -604,6 +610,7 @@ export interface MainOptions {
+ }
+ 
+ export async function main(cliArgs: string[], options?: MainOptions) {
++	// 启动分为三段：处理一次性子命令 → 组装会话运行时 → 启动所选输入输出模式。
+ 	resetTimings();
+ 	// First, before anything reads the agent dir, and before subcommands are recognized so the flag works with them.
+ 	// Modules have already loaded at this point: a value they cached from getAgentDir() at load ignores the flag.
+@@ -807,6 +814,8 @@ export async function main(cliArgs: string[], options?: MainOptions) {
+ 			console.error(chalk.dim(event.message));
+ 		}
+ 	};
++	// 这是可重复调用的工厂：/new、/resume、/fork 等切换会话时，也需要按目标 cwd 重建服务。
++	// ResourceLoader 在这一层接收扩展、技能、模板和系统提示参数，供会话核心统一使用。
+ 	const createRuntime: CreateAgentSessionRuntimeFactory = async ({
+ 		cwd,
+ 		agentDir,
+@@ -951,6 +960,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
+ 		};
+ 	};
+ 	time("createRuntime");
++	// Runtime 持有当前 AgentSession 及其配套服务，让各模式能够在会话被替换后继续工作。
+ 	const runtime = await createAgentSessionRuntime(createRuntime, {
+ 		cwd: sessionManager.getCwd(),
+ 		agentDir,
+@@ -1039,6 +1049,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
+ 			.finally(() => clearTimeout(timeout));
+ 	}
+ 
++	// 三个出口共享 runtime：模式层处理输入和展示，会话层处理提示、模型、工具及历史。
+ 	if (appMode === "rpc") {
+ 		printTimings();
+ 		await runRpcMode(runtime);
+diff --git a/packages/durable/src/harness/generation.ts b/packages/durable/src/harness/generation.ts
+index 1e43af990..21344b92f 100644
+--- a/packages/durable/src/harness/generation.ts
++++ b/packages/durable/src/harness/generation.ts
+@@ -69,6 +69,7 @@ import { optionalExtension } from "./util.ts";
+ 
+ export type GenerationInput = Record<string, never>;
+ 
++// 学习入口：phase 是持久化的恢复位置；prepare → request → tools 之外，还可等待重试、轮询和扩展任务。
+ export type GenerationCheckpoint =
+ 	| {
+ 			phase: "prepare";
+@@ -180,6 +181,7 @@ const DEFAULT_POLL_AFTER_MS = 5000;
+ /**
+  * Built-in generation task: prepares the positional system prompt and tool loadout, requests or polls the model,
+  * retries, and classifies the response. The run's inputs live in `pi.live.run`.
++ * 一次 GenerationTask 负责一次模型生成及其工具轮次；继续对话时会创建后继任务，交接同一个 run。
+  */
+ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, GenerationResult, GenerationHooks>({
+ 	name: "pi.generation",
+@@ -275,6 +277,7 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint,
+ 				if (threshold === "background" && (await tx.doc(LiveDoc, conversationId)).compactions === undefined) {
+ 					await createCompaction(tx, conversationId, { reason: "threshold" });
+ 				}
++				// 先保存提示词、工具集合与请求参数的上下文边界，再发外部请求；cutoff 固定本次可见的记录范围。
+ 				const request = {
+ 					attempt,
+ 					...(compacted === undefined ? {} : { compacted }),
+@@ -290,6 +293,7 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint,
+ 			// Charging the attempt may itself be what keeps failing, such as converting a huge partial: the limit ends it.
+ 			if (cutOffTooOften(task, runtime)) return endCutOff(runtime, task, context);
+ 			// The host stopped while this request was in flight: a failed attempt, not a resend (spec §8.3).
++			// 恢复到这里意味着上次请求的结果不确定：按中断策略计入失败次数，再决定是否开启新的尝试。
+ 			if (task.restarts !== undefined) return interrupted(runtime, task.state.checkpoint, context);
+ 			const { attempt, compacted, model: ref, thinkingLevel, streamOptions, cutoff } = task.state.checkpoint;
+ 			const conversationId = runtime.conversationId;
+@@ -756,6 +760,7 @@ async function providerPayload(
+  * the throttle and awaits that commit, so no stale partial lands after the outcome. A commit appends what text and
+  * thinking grew by and applies the argument changes since the last one (`PartialChanges`), so its cost follows the new
+  * text, not the strings' length.
++ * 流式 partial 会被提供方继续修改，因此先复制增量并节流提交；finally 等待未完成提交，避免最终结果后又写入旧进度。
+  */
+ async function streamResponse(
+ 	runtime: Runtime,
+@@ -1158,6 +1163,7 @@ function takesContinuation(continuation: UserInput | undefined, boundary: Bounda
+  * the generation, in call order, only the first one now when the round is sequential; a call to a tool the request did
+  * not offer is flagged, and its task settles `tool_unavailable`. The generation then waits for them in its `tools`
+  * phase, keeping the run.
++ * 助手消息、工具子任务及等待检查点在同一提交中建立；串行模式只先创建第一个工具任务，其余稍后启动。
+  */
+ async function startToolRound(
+ 	runtime: Runtime,
+diff --git a/packages/durable/src/harness/tool.ts b/packages/durable/src/harness/tool.ts
+index d25f538d9..0c331823c 100644
+--- a/packages/durable/src/harness/tool.ts
++++ b/packages/durable/src/harness/tool.ts
+@@ -91,6 +91,7 @@ export type ToolTaskInput =
+ 			progress?: false;
+ 	  };
+ 
++// 学习入口：检查点区分“尚未调用”和“可能已产生外部副作用”；execute 阶段仅在崩溃恢复时进入。
+ export type ToolTaskCheckpoint =
+ 	| { phase: "call" }
+ 	/**
+@@ -204,12 +205,14 @@ export const ToolTask = defineTask<ToolTaskInput, ToolTaskCheckpoint, ToolTaskRe
+ 				return reject(runtime, task.input, call, tool, invalid(validated.error), context);
+ 			// Strict JSON: repair may set optional properties to undefined, which the slot and checkpoint cannot hold.
+ 			const final = copyJson(validated.args, { omitUndefinedProperties: true }) as JsonObject;
++			// 外部副作用发生前，先持久化最终参数和重放策略；保存了意图并不代表工具已经执行成功。
+ 			await commitIntent(runtime, { phase: "execute", arguments: final, replay: tool.replay ?? "unsafe" }, context);
+ 			await run(runtime, task.input, call, tool, final, {}, context);
+ 		},
+ 		/**
+ 		 * Woken from a park: resolve the tool again, record intent with the wake, and run `execute()` again. A tool that
+ 		 * no longer resolves cannot run or clean up; the call ends `failed`, so what it owns is aborted.
++		 * 主动挂起后的唤醒是预期的继续执行：把 wake 和 checkpoint 交还工具，与崩溃后的安全重放判断不同。
+ 		 */
+ 		parked: async (task, runtime, context) => {
+ 			const { arguments: args, checkpoint } = task.state.checkpoint;
+@@ -240,6 +243,7 @@ export const ToolTask = defineTask<ToolTaskInput, ToolTaskCheckpoint, ToolTaskRe
+ 			// Also before an interruption result: its `afterTool` hooks may be what cut the task off.
+ 			if (cutOffTooOften(task, runtime)) return endCutOff(runtime, task, call, context);
+ 			const tool = await resolveTool(runtime, task.input, call.name, context);
++			// 历史策略与当前注册都允许才重跑；safe 依赖工具作者保证可重放，不能自动保证外部操作只发生一次。
+ 			if (replay === "safe" && tool?.replay === "safe") {
+ 				// The rerun reports from scratch: clear what the interrupted attempt published, and show the slot running with
+ 				// the arguments it runs with again, as the deferred commit that showed them may have been lost with the crash.
+@@ -1156,6 +1160,7 @@ function structuredOutputError(tool: ToolRegistration, result: ToolExecutionResu
+  * the entry ID; a nested call writes its result to the caller's `NestedCallDoc`, records its usage, and ends with a
+  * small receipt. Nested calls this call left running are aborted first, so they report into their slots before the
+  * slots below the call leave `pi.live`. `control` applies only when the task completes.
++ * 结果与终态一起提交：模型发起的调用写入对话记录，嵌套调用写入父调用的 NestedCallDoc，供调用方取回。
+  */
+ async function settle(
+ 	runtime: Runtime,
+@@ -1251,6 +1256,7 @@ function nestedResult(
+ /**
+  * Create nested call `key` of the call `parentCallId` in one commit: its tool task, owned by the calling task, its slot,
+  * and its `NestedCallDoc`. A key already made returns that call's task when it names the same tool and arguments.
++ * 稳定 key 配合同名、同参数可在重放时重新关联已有子任务，复用已完成结果，避免重复创建嵌套调用。
+  */
+ async function startNestedCall(
+ 	runtime: Runtime,
