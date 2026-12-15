@@ -1,0 +1,17 @@
+{
+  "name": "pi-agents-web",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Pi 企业智能体平台 — web-first MVP",
+  "packageManager": "pnpm@11.28.5",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @pi-agents/web dev",
+    "build": "pnpm --filter @pi-agents/web build",
+    "start": "pnpm --filter @pi-agents/web start",
+    "test": "pnpm --filter @pi-agents/web test",
+    "smoke": "node scripts/smoke.mjs"
+  }
+}
