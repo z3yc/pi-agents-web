@@ -2,7 +2,7 @@
 
 这是一个基于 Pi SDK 二次开发的企业级智能体项目。当前仓库已经包含：
 
-- **产品与实现契约**：PRD v0.4、v0.3 评审、v0.4 一致性与 Superpowers 重新评估；
+- [**学习路线图**](docs/ROADMAP.md) 以项目复核助手为下一步，逐步练习多轮对话、租户隔离和业务系统接入。
 - **Web MVP v0.1.0**（`apps/web`）：一个可真实操作的网页竖切片，走通「任务 → 运行 → 检查 → 差异/产物 → 共享 → 复核/接受/采用」闭环；
 - **工程文档与版本管理**：Web-first 技术路线 ADR、版本管理策略、CHANGELOG、精选截图。
 
@@ -62,8 +62,9 @@ pnpm smoke        # 需先 pnpm start；HTTP 冒烟脚本（登录/安全头/任
 
 ## 当前方向
 
+- 先用代码接入工具、验证会话隔离和连接器替换，再将可复用的组合开放为低代码配置。
 - **Web 优先**，CLI 暂缓；先把可真实操作的网页闭环做出来，再进入 G1/G2。
-- **按 Superpowers 重新评估裁剪**：D09=A（V1 模板-only；项目登记脚本与运行内审批后移 P1）、最小可试点 P0、候选/治理后移、Tier 0/1 门禁；预算按 2–3 FTE 与简化 P0 规划（详见评估与 ADR）。
+- 第一版只开放平台检查模板（D09=A）。项目登记脚本、运行内审批、候选版本与扩展治理后移到 P1。
 - **目标架构仍是拓扑 B**：可信 Run Worker 运行 Pi 循环与平台工具；控制面是审批/许可（若 P1 重启）权威；可信工具网关执行前强制；独立模型网关；每次运行的沙箱只执行不可信文件/命令/检查；verdict/终态/产物由 supervisor/控制面捕获；冻结采用宿主侧不可变快照。
 - **P0 安全骨架保留**：能力矩阵、沙箱无凭证/无网/无 Pi 会话、宿主 supervisor/租约/fencing、检查契约、对象级授权与失权失效、审计/恢复、残留风险披露。
 
@@ -75,9 +76,7 @@ pnpm smoke        # 需先 pnpm start；HTTP 冒烟脚本（登录/安全头/任
   - [CHANGELOG](CHANGELOG.md)
 - 产品：
   - [产品需求文档 v0.4（当前完整契约讨论稿，待 v0.5 收口）](docs/product/2026-12-15-enterprise-agent-prd-v0.4.md)
-  - [v0.3 实现思路评审报告](docs/product/2026-12-15-enterprise-agent-prd-v0.3-review.md)
-  - [v0.4 Superpowers 重新评估（fresh-eyes）](docs/product/reviews/v0.4-superpowers-reevaluation.md)
-  - [评审与实现契约底稿](docs/product/reviews/)：产品/架构/安全/Pi 评审、封闭原型验证计划、v0.4 一致性复核与处置对照
+  - [历史版本与评审记录](https://github.com/z3yc/pi-agents-web/tree/prd-v0.4/docs/product)
 
 ## 版本与发布
 
@@ -86,4 +85,4 @@ pnpm smoke        # 需先 pnpm start；HTTP 冒烟脚本（登录/安全头/任
 | 产品/需求文档 | v0.4（下一版 v0.5 收口裁剪与拆分） | `prd-v0.4` |
 | 软件/Web | 0.1.0（Web MVP，内部演示） | `web-v0.1.0` |
 
-说明：v0.4 正文仍写 D09=B-narrow；用户已确认按 Superpowers 建议改为 D09=A 等裁剪，记录在 [重新评估](docs/product/reviews/v0.4-superpowers-reevaluation.md)、[ADR](docs/engineering/2026-12-15-web-first-technical-route.md) 与 [CHANGELOG](CHANGELOG.md)，待 v0.5 统一对齐。不得用 MVP 或本 README 降低 v0.4 的安全不变量。
+学习顺序见[路线图](docs/ROADMAP.md)。PRD v0.4 保留了原审批方案，当前实施范围以 [Web-first 技术决策](docs/engineering/2026-12-15-web-first-technical-route.md) 为准。

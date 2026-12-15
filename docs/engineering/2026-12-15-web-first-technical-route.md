@@ -2,15 +2,15 @@
 
 - 状态：已采纳（Accepted）；Web MVP v0.1 已实现并完成本地验证（2026-12-15，见 [CHANGELOG](../../CHANGELOG.md) 与 [versioning](versioning.md)）；标「G1/G2」的条目为方向已定、机制与选型待验证/拍板。
 - 日期：2026-12-15
-- 决策者：项目 lead；产品方向由用户确认（Web 优先；按 [Superpowers 重新评估](../product/reviews/v0.4-superpowers-reevaluation.md) 建议裁剪）。
+- 项目负责人已确认 Web 优先及第 1 节的范围调整。
 - 范围：`apps/web`（Web MVP）及其向 Pi + 监督器 + 沙箱 + 模型网关的演进；不替代 v0.4 的安全与实现契约。
-- 关联：[PRD v0.4](../product/2026-12-15-enterprise-agent-prd-v0.4.md)、[Superpowers 重新评估](../product/reviews/v0.4-superpowers-reevaluation.md)、[工程/交付再审](../product/reviews/v0.4-superpowers-engineering.md)、[版本管理](versioning.md)、[CHANGELOG](../../CHANGELOG.md)。
+- 关联文档包括[学习路线图](../ROADMAP.md)、[PRD v0.4](../product/2026-12-15-enterprise-agent-prd-v0.4.md)、[版本管理](versioning.md)和[变更记录](../../CHANGELOG.md)。
 
 > 一句话：**先用一个可真实操作的 Web 竖切片证明「任务 → 运行 → 检查 → 产物 → 分享/接受」闭环，再用 G1/G2 把演示执行器替换为 Pi + 宿主监督器 + 沙箱 + 模型网关。** 当前 Web MVP 不是「可试点 P0」，不是安全认证，也不宣称满足 A01–A26。
 
 ## 1. 背景与已确认决策
 
-v0.4 把产品、安全、验收与试点计划合订为 821 行；Superpowers fresh review 的结论是 **Proceed with cuts**：拓扑 B 保留，但 D09 审批子系统、候选/治理、全量门禁与预算必须重排。用户已确认按建议推进，故形成本 ADR（拆分文档、Web 优先、先把闭环做出来）。
+PRD v0.4 合并描述了产品、技术契约和试点目标。Web 版沿用拓扑 B，按下表调整审批、治理、验收顺序和预算。原[评审依据](https://github.com/z3yc/pi-agents-web/tree/prd-v0.4/docs/product/reviews)可从历史标签查阅。
 
 | 决策 | 状态 | 在本仓库的落地 |
 | --- | --- | --- |

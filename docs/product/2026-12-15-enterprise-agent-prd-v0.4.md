@@ -5,6 +5,8 @@
 当前阶段：实现思路与关键契约评审  
 文档用途：确定第一版做什么、交付什么、必须满足的安全边界，以及实现思路的信任模型、运行拓扑与关键契约。
 
+> 本稿保留 v0.4 评审时的需求和技术契约。当前学习目标见[路线图](../ROADMAP.md)，实际开发范围见 [Web-first 技术决策](../engineering/2026-12-15-web-first-technical-route.md) 第 1 节。项目登记脚本与运行内审批已后移至 P1（D09=A）。
+
 本稿依据 2026-12-15 的 v0.3 评审建议修订。用户已确认按评审建议推进：D08 运行拓扑采用 B（可信 Run Worker 运行 Pi 循环、会话与平台工具；控制面审批服务拥有审批状态与判定并签发一次性许可，可信工具网关在执行前校验并原子消费；模型调用经独立模型网关；每次运行的沙箱只执行不可信文件与命令，经窄 RPC 暴露）；D09 保留窄口审批（平台检查模板自动执行，项目登记的固定脚本逐次批准；任意命令、自由 Shell、包安装、外部网络与工作区外写入禁止）；D10 平台检查模板可运行项目测试代码，按平台预授权与不可信代码执行。其余建议作为本稿默认方案，在原型/试点门禁前按第 14 节确认。
 
 当前仍只交付产品与实现契约文档，不启动项目开发，不承诺交付日期、技术选型或上线容量；Pi 包与版本、隔离技术和目标服务器需在 G1/G2 验证。用户已确认的方向与本稿提出的建议分别列明；建议尚未成为已批准需求。
@@ -716,7 +718,7 @@ flowchart TB
 
 ### 13.1 封闭原型门禁（G1–G3）
 
-> 详细实验步骤、攻击样例、证据与预注册要求见[验证计划](reviews/v0.3-validation-plan.md)（其 E1–E15 + I1 对应本节的 G1–G3）；以下为产品级门禁摘要。人日为 1–2 名熟悉 Linux/TypeScript 工程师的粗估量级，不是工期承诺；各阶段设时箱，超时暂停重估。
+> 当前 G1/G2 验证范围见 [Web-first 技术决策](../engineering/2026-12-15-web-first-technical-route.md) 第 10 节。下表记录 v0.4 讨论时的阶段划分与估算。E1–E15 和 I1 的原始定义可查阅[历史验证计划](https://github.com/z3yc/pi-agents-web/blob/prd-v0.4/docs/product/reviews/v0.3-validation-plan.md)。
 
 | 门 | 必过实验 | 通过条件 | 失败动作 |
 | --- | --- | --- | --- |
@@ -789,8 +791,7 @@ flowchart TB
 - Docker 安全与资源限制：`https://docs.docker.com/engine/security/`、`https://docs.docker.com/engine/containers/resource_constraints/`
 - gVisor 安全模型：`https://gvisor.dev/docs/architecture_guide/security/`
 - Firecracker microVM：`https://firecracker-microvm.github.io/`
-- 评审与实现契约底稿：[v0.3 评审报告](2026-12-15-enterprise-agent-prd-v0.3-review.md)；[产品评审](reviews/v0.3-product-review.md)；[架构评审](reviews/v0.3-architecture-review.md)；[安全评审](reviews/v0.3-security-review.md)；[Pi 集成评审](reviews/v0.3-pi-integration-review.md)；[验证计划](reviews/v0.3-validation-plan.md)
-- v0.4 一致性复核：[产品](reviews/v0.4-consistency-product.md)、[架构](reviews/v0.4-consistency-architecture.md)、[安全](reviews/v0.4-consistency-security.md)、[Pi 事实](reviews/v0.4-consistency-pi-facts.md)；[处置对照](reviews/v0.4-consistency-resolution.md)
+- [历史需求版本、评审与复核记录](https://github.com/z3yc/pi-agents-web/tree/prd-v0.4/docs/product)保存在 `prd-v0.4` 标签中。
 
 **事实边界：** Pi 官方文档、类型声明与 README 可能存在版本漂移（例如 1.9.0→1.10.0 的快速变化、SDK 文档与 settings 对内置扩展的表述差异）；实现前以固定版本的 d.ts/源码 + A21 实测为准。A04/A18 等隔离验收只覆盖已知向量；本稿的安全要求是产品验收目标，不是安全认证或对未知漏洞的保证。
 
@@ -816,6 +817,6 @@ flowchart TB
 9. §13：新增 G1–G3 原型门禁、原型约束与阶段交付；§14 新增 D08–D17 与变更控制；D01–D07 更新状态与范围影响；§15/§16 更新事实边界、链接与版本记录。
 10. 一致性复核修订：补项目登记脚本对象与默认开通、冻结顺序与终态真值表、Git diff 防仓库配置执行、共享撤销/删除时间预算、批准有效期、RPC 通道认证与 A22 范围、租约 T0/fencing 全路径、A21 事实修正（`beforeToolCall`/`agent_settled`/`cacheWarming`/`noTools`/A21.9 双侧）、日额度/最长等待/工具调用上限、D09 分支收敛与准入清单。
 
-**复核记录（2026-12-15）：** v0.4 初稿经产品、架构、安全、Pi 事实四视角一致性复核；复核备忘见 `docs/product/reviews/v0.4-consistency-*.md`，处置对照见 `docs/product/reviews/v0.4-consistency-resolution.md`。初稿中的阻断/高优先问题已按复核意见并入本稿；仍待原型/试点确认的定值（如版本/许可锁定、隔离选型、审批许可协议、RPC 通道、租约 TTL、日额度/时区、Git 边界、Durable spike）按 §14 与 G1–G3 处理。
+**复核记录（2026-12-15）**　产品、架构、安全与 Pi 集成复核的修订已并入本稿。版本、隔离选型、许可协议、RPC 通道、租约、额度、Git 边界与 Durable 评估按第 14 节和 G1–G3 确认。
 
-**边界说明：** 本稿为讨论稿；所有建议、指标、阈值与人日均为待确认初值或粗略量级，不是实测数据、工期承诺或已批准需求。v0.3 评审报告、五份独立评审备忘与四份 v0.4 一致性复核备忘为修订底稿，保留在 `docs/product/reviews/`；本稿未启动实现。
+**边界说明**　本稿的指标、阈值与人日为讨论时的建议值，实际结果需以原型和试点验证为准。
