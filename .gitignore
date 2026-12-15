@@ -18,8 +18,5 @@ data/
 playwright-report/
 test-results/
 .playwright-cli/
-.env
-.env.*
-!.env.example
 .DS_Store
 Thumbs.db
